@@ -5,7 +5,7 @@ Plugin URI: https://wordpress.org/plugins/netgsm/
 Description: Netgsm hesabınız ile Woocommerce müşterileriniz yeni sipariş verdiğinde, yeni kayıt olan müşterileriniz olduğunda ve toplu smslerde kişiye özel ve yöneticilere sms gönderebileceğiniz bir eklentidir. Bunun yanısıra kişiye özel toplu ve özel sms gönderebilir, Gelen kutunuzdaki smsleri anında cevaplaya bilirsiniz. Yeni kayıt olan müşterileriniz netgsm rehberine ekleyebilir, siparişlerin durumları değiştiğinde kargo takip kodu gibi bilgileri müşterilerinize otomatik olarak gönderebilirsiniz. Ayrıca Contact Form 7 formlarınızda sms gönderimi sağlayabilirsiniz.
 Author: Netgsm
 Author URI: www.netgsm.com.tr
-Version: 2.10.3
+Version: 2.10.4
 
 
 */
@@ -35,6 +35,7 @@ define('PLUGIN_CLASS_PATH', dirname(__FILE__) . '/includes');
 require_once PLUGIN_CLASS_PATH . '/netgsmsms.php';
 require_once PLUGIN_CLASS_PATH . '/replacefunction.php';
 require_once PLUGIN_CLASS_PATH . '/login-otp.php';
+require_once PLUGIN_CLASS_PATH . '/turnstile.php';
 
 /*
  * Elementor Pro Form entegrasyonu — sadece Elementor Pro sitede aktifken
@@ -200,6 +201,11 @@ function netgsm_options()
     register_setting('netgsmoptions', 'netgsm_tf2_cash_on_delivery_control');
     register_setting('netgsmoptions', 'netgsm_tf2_cash_on_delivery_text');
     register_setting('netgsmoptions', 'netgsm_tf2_cash_on_delivery_diff');
+
+    //Cloudflare Turnstile (istege bagli bot korumasi) — bkz includes/turnstile.php
+    register_setting('netgsmoptions', 'netgsm_turnstile_control', 'netgsm_turnstile_sanitize_control');
+    register_setting('netgsmoptions', 'netgsm_turnstile_site_key', 'netgsm_turnstile_sanitize_site_key');
+    register_setting('netgsmoptions', 'netgsm_turnstile_secret_key', 'netgsm_turnstile_sanitize_secret');
 
     //otp duplicate control
     register_setting('netgsmoptions', 'netgsm_tf2_auth_register_phone_control');
@@ -1688,6 +1694,7 @@ function netgsm_ajaxRequest()
 
                         if ($otpregister_control == 1) {
                 ?>
+                        <?php netgsm_turnstile_widget('netgsm-ts-register'); ?>
                         <input type="button" name="sendCode" id="sendCode" class="input-text" onclick="sendtf2Code(jQuery('#billing_phone').val());"
                             value="Doğrulama kodu gönder" />
                 <?php
@@ -1770,8 +1777,18 @@ function netgsm_ajaxRequest()
                 return false;
             }
 
+            // Cloudflare Turnstile (istege bagli): acik degilse netgsmTurnstile tanimli olmaz
+            var tsToken = '';
+            if (window.netgsmTurnstile) {
+                tsToken = netgsmTurnstile.check('netgsm-ts-register');
+                if (tsToken === false) {
+                    return false;
+                }
+            }
+
             var data = {
                 'action': 'netgsm_sendtf2SMS',
+                'cf-turnstile-response': tsToken,
                 'phone': phone,
                 'first_name': firstname,
                 'last_name': lastname,
@@ -1779,6 +1796,10 @@ function netgsm_ajaxRequest()
             };
 
             jQuery.post(ajaxurl, data, function(response) {
+                // Turnstile token'i tek kullanimlik; her yanittan sonra yenilenmeli
+                if (window.netgsmTurnstile) {
+                    netgsmTurnstile.reset('netgsm-ts-register');
+                }
                 var endChar = response.substring(response.length - 1);
                 if (endChar == '0') {
                     response = response.substring(0, (response.length - 1));
@@ -1798,6 +1819,8 @@ function netgsm_ajaxRequest()
                         alert(obje.data);
                     } else if (obje.status == 'error' && obje.state == 5) {
                         alert(obje.data);
+                    } else if (obje.status == 'error' && obje.state == 6) {
+                        alert(obje.data);
                     } else {
                         alert('Bilinmeyen bir hata oluştu. GSM numarası girdiğinize emin olun. Sorunun devam etmesi halinde lütfen site yöneticisi ile iletişime geçin.');
                     }
@@ -1811,6 +1834,15 @@ function netgsm_ajaxRequest()
             add_action('wp_ajax_netgsm_sendtf2SMS', 'netgsm_sendtf2SMS');
             function netgsm_sendtf2SMS()
             {
+                // Cloudflare Turnstile (istege bagli): aciksa SMS gondermeden once bot dogrulamasi
+                if (netgsm_turnstile_enabled()) {
+                    $turnstile_token = isset($_POST['cf-turnstile-response']) ? sanitize_text_field(wp_unslash($_POST['cf-turnstile-response'])) : '';
+                    if (!netgsm_turnstile_verify($turnstile_token)) {
+                        echo json_encode(['status' => 'error', 'state' => '6', 'data' => 'Güvenlik doğrulaması başarısız oldu. Lütfen doğrulamayı tamamlayıp tekrar deneyin.']);
+                        die;
+                    }
+                }
+
                 $authKey = rand(10000, 99999);
                 $refno = substr(md5(uniqid()), 0, 5);
                 $phone = sanitize_text_field($_POST['phone']);
@@ -2813,6 +2845,7 @@ function netgsm_ajaxRequest()
                         // Block checkout için #cod-otp-area ve sendtf2CodeCod burada render edilir
                         ?>
                         <div id="cod-otp-area" style="display:none; margin-top:15px;">
+                            <?php if (function_exists('is_checkout') && is_checkout()) { netgsm_turnstile_widget('netgsm-ts-cod-block'); } ?>
                             <p>
                                 <input type="button" class="input-text button wc-block-components-button" value="OTP Gönder" style="width:100%;" onclick="sendtf2CodeCod()"/>
                             </p>
@@ -2838,10 +2871,20 @@ function netgsm_ajaxRequest()
                                 <?php endif; ?>
                                 if (error) { alert('Aşağıdaki hatalar alındı : \n\n' + error); return false; }
 
+                                // Cloudflare Turnstile (istege bagli): acik degilse netgsmTurnstile tanimli olmaz
+                                var tsToken = '';
+                                if (window.netgsmTurnstile) {
+                                    tsToken = netgsmTurnstile.check('netgsm-ts-cod-block');
+                                    if (tsToken === false) return false;
+                                }
+
                                 jQuery.post(<?php echo json_encode(admin_url('admin-ajax.php')); ?>, {
                                     action: 'netgsm_sendtf2SMS', type: 'cod',
+                                    'cf-turnstile-response': tsToken,
                                     phone: phone, first_name: firstname, last_name: lastname, email: email
                                 }, function (response) {
+                                    // Turnstile token'i tek kullanimlik; her yanittan sonra yenilenmeli
+                                    if (window.netgsmTurnstile) netgsmTurnstile.reset('netgsm-ts-cod-block');
                                     var endChar = response.substring(response.length - 1);
                                     if (endChar === '0') response = response.substring(0, response.length - 1);
                                     var obje = JSON.parse(response);
@@ -3220,6 +3263,7 @@ function netgsm_ajaxRequest()
             add_action('woocommerce_review_order_before_submit', function () {
                 ?>
                 <div id="cod-otp-area" style="display:none; margin-top:15px;">
+                    <?php netgsm_turnstile_widget('netgsm-ts-cod'); ?>
                     <p>
                         <input type="button" class="input-text button"  value="OTP Gönder" style="width:100%;" onclick="sendtf2CodeCod()"/>
                     </p>
@@ -3270,8 +3314,18 @@ function netgsm_ajaxRequest()
                             return false;
                         }
             
+                        // Cloudflare Turnstile (istege bagli): acik degilse netgsmTurnstile tanimli olmaz
+                        var tsToken = '';
+                        if (window.netgsmTurnstile) {
+                            tsToken = netgsmTurnstile.check('netgsm-ts-cod');
+                            if (tsToken === false) {
+                                return false;
+                            }
+                        }
+
                         var data = {
                             'action': 'netgsm_sendtf2SMS',
+                            'cf-turnstile-response': tsToken,
                             'type': 'cod',
                             'phone': phone,
                             'first_name': firstname,
@@ -3280,6 +3334,10 @@ function netgsm_ajaxRequest()
                         };
             
                         jQuery.post(<?php echo json_encode(admin_url('admin-ajax.php')); ?>, data, function (response) {
+                            // Turnstile token'i tek kullanimlik; her yanittan sonra yenilenmeli
+                            if (window.netgsmTurnstile) {
+                                netgsmTurnstile.reset('netgsm-ts-cod');
+                            }
                             var endChar = response.substring(response.length - 1);
                             if (endChar == '0') {
                                 response = response.substring(0, (response.length - 1));
@@ -3299,6 +3357,8 @@ function netgsm_ajaxRequest()
                                 } else if (obje.status == 'error' && obje.state == 4) {
                                     alert(obje.data);
                                 } else if (obje.status == 'error' && obje.state == 5) {
+                                    alert(obje.data);
+                                } else if (obje.status == 'error' && obje.state == 6) {
                                     alert(obje.data);
                                 } else {
                                     alert('Bilinmeyen bir hata oluştu. GSM numarası girdiğinize emin olun. Sorunun devam etmesi halinde lütfen site yöneticisi ile iletişime geçin.');

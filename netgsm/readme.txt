@@ -4,7 +4,7 @@ Donate link: https://www.netgsm.com.tr/
 Tags: sms türkiye, toplu sms, woocommerce sms, netgsm wordpress, sms eklentisi
 Requires at least: 3.0
 Tested up to: 6.8
-Stable tag: 2.10.3
+Stable tag: 2.10.4
 Requires PHP: 7.4.33
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
@@ -95,6 +95,8 @@ WordPress yönetim paneli üzerinden;
 </ol>
 
 == Changelog ==
+= 2.10.4 =
+* Üyelik doğrulama ve kapıda ödeme OTP SMS isteklerine isteğe bağlı Cloudflare Turnstile bot koruması eklendi.
 = 2.10.3 =
 * PHP 8 kullanan sitelerde, yetkisi olmayan bir kullanıcı eklenti sayfasını açtığında oluşan hata giderildi.
 = 2.10.2 =

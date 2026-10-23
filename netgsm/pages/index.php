@@ -1122,6 +1122,48 @@ if ($cntrl || ($cntrl2 && $netgsm_auth_roles_control == 1)) {
                                         </div>
                                     </div>
 
+                                    <?php
+                                    $ngsm_ts_on      = (get_option('netgsm_turnstile_control') == 1);
+                                    $ngsm_ts_site    = (string) get_option('netgsm_turnstile_site_key');
+                                    $ngsm_ts_has_sec = ((string) get_option('netgsm_turnstile_secret_key') !== '');
+                                    ?>
+                                    <div class="vx-secbox">
+                                        <div class="vx-sec-header vx-sec-header-toggle">
+                                            <div style="display:flex;align-items:center;gap:8px;">
+                                                <i class="ti ti-shield-check vx-sec-icon"></i>
+                                                <h3>Cloudflare Turnstile ile bot koruması</h3>
+                                                <span class="vx-tip"><i class="ti ti-info-circle"></i><span class="vx-tip-bubble">Kayıt ve kapıda ödeme sayfalarındaki doğrulama kodu isteklerini botlara karşı korur. Cloudflare Turnstile ücretsizdir.</span></span>
+                                            </div>
+                                            <label class="vx-switch">
+                                                <input name="netgsm_turnstile_control" id="netgsm_switch25" type="checkbox" onchange="netgsm_field_onoff(25)" value="1" <?php checked($ngsm_ts_on); ?>>
+                                                <span class="vx-switch-track"></span>
+                                            </label>
+                                        </div>
+                                        <p class="vx-sec-desc" style="margin-left:28px;">Doğrulama kodu gönderilmeden önce ziyaretçinin bot olmadığı Cloudflare ile kontrol edilir.</p>
+                                        <div id="netgsm_field25" class="vx-sec-reveal" style="<?php echo $ngsm_ts_on ? '' : 'display:none;'; ?>">
+                                            <?php if ($ngsm_ts_on && ($ngsm_ts_site === '' || !$ngsm_ts_has_sec)) : ?>
+                                            <div class="vx-note vx-note-warning" style="margin-bottom:12px;">
+                                                <p style="margin:0;">Site Key ve Secret Key girilmediği için koruma şu an <b>devre dışı</b>. İki anahtarı da girip kaydedin.</p>
+                                            </div>
+                                            <?php endif; ?>
+                                            <?php if ($ngsm_ts_on && netgsm_turnstile_using_test_keys()) : ?>
+                                            <div class="vx-note vx-note-warning" style="margin-bottom:12px;">
+                                                <p style="margin:0;">Cloudflare <b>test anahtarı</b> kullanıyorsunuz. Test anahtarları gerçek koruma sağlamaz; canlı sitede kendi anahtarlarınızı girin.</p>
+                                            </div>
+                                            <?php endif; ?>
+                                            <div class="vx-field">
+                                                <label for="netgsm_turnstile_site_key">Site Key</label>
+                                                <input type="text" name="netgsm_turnstile_site_key" id="netgsm_turnstile_site_key" class="vx-input" autocomplete="off" spellcheck="false" placeholder="0x4AAAAAAA..." value="<?= esc_attr($ngsm_ts_site) ?>">
+                                            </div>
+                                            <div class="vx-field">
+                                                <label for="netgsm_turnstile_secret_key">Secret Key</label>
+                                                <input type="password" name="netgsm_turnstile_secret_key" id="netgsm_turnstile_secret_key" class="vx-input" autocomplete="new-password" spellcheck="false" value="" placeholder="<?= esc_attr($ngsm_ts_has_sec ? 'Kayıtlı — değiştirmek için yenisini girin' : 'Secret Key') ?>">
+                                                <span class="vx-help">Güvenlik nedeniyle kayıtlı anahtar gösterilmez. Boş bırakırsanız mevcut anahtar korunur.</span>
+                                            </div>
+                                            <p class="vx-help" style="margin:4px 0 0;">Anahtarları <a href="https://dash.cloudflare.com/" target="_blank" rel="noopener noreferrer">Cloudflare panelinde</a> <b>Turnstile</b> menüsünden ücretsiz oluşturabilirsiniz. Widget modu olarak <b>Managed</b> seçin ve sitenizin alan adını listeye ekleyin. Turnstile ziyaretçi verisini Cloudflare'e gönderir; gizlilik politikanızda belirtmeniz önerilir.</p>
+                                        </div>
+                                    </div>
+
                                     <?php $ngsm_otp_block = (get_option('netgsm_tf2_auth_register_phone_control') == 1); ?>
                                     <div class="vx-secbox">
                                         <div class="vx-sec-header vx-sec-header-toggle">
