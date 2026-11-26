@@ -183,8 +183,8 @@ if ($cntrl || ($cntrl2 && $netgsm_auth_roles_control == 1)) {
                                             </div>
                                             <div class="vx-field">
                                                 <label for="netgsm_pass">Şifre</label>
-                                                <input type="password" name="netgsm_pass" id="netgsm_pass" class="vx-input" placeholder="Şifre" value="<?php echo esc_attr(get_option("netgsm_pass")); ?>">
-                                                <span class="vx-help">Bilgilerinizi kimseyle paylaşmıyoruz.</span>
+                                                <input type="password" name="netgsm_pass" id="netgsm_pass" class="vx-input" autocomplete="new-password" placeholder="<?php echo get_option("netgsm_pass") !== '' && get_option("netgsm_pass") !== false ? '•••••••• (kayıtlı)' : 'Şifre'; ?>" value="">
+                                                <span class="vx-help">Bilgilerinizi kimseyle paylaşmıyoruz. Kayıtlı şifreyi değiştirmeyecekseniz boş bırakın.</span>
                                             </div>
                                         </div>
                                         <div style="display:flex;justify-content:flex-end;margin-top:22px;">
@@ -1210,7 +1210,16 @@ if ($cntrl || ($cntrl2 && $netgsm_auth_roles_control == 1)) {
                                             <div class="vx-field" style="max-width:320px;margin-top:8px;">
                                                 <label for="netgsm_fa2_diff">Kod geçerlilik süresi (sn)</label>
                                                 <input type="number" name="netgsm_login_otp_diff" id="netgsm_fa2_diff" class="vx-input" placeholder="örn: 180" value="<?= esc_attr(get_option("netgsm_login_otp_diff")) ?>">
-                                                <span class="vx-help">Müşterinin telefonuna kayıtlı numara (fatura telefonu) yoksa veya SMS gönderilemezse, güvenlik amacıyla giriş normal şekilde (2FA'sız) tamamlanır — kimse hesabından kilitlenmez.</span>
+                                                <span class="vx-help">Müşterinin kayıtlı telefon numarası (fatura telefonu) yoksa giriş normal şekilde (2FA'sız) tamamlanır.</span>
+                                            </div>
+                                            <?php $ngsm_fa2_fail = get_option('netgsm_login_otp_fail_mode', 'allow'); ?>
+                                            <div class="vx-field" style="max-width:320px;margin-top:8px;">
+                                                <label for="netgsm_login_otp_fail_mode">SMS gönderilemezse</label>
+                                                <select name="netgsm_login_otp_fail_mode" id="netgsm_login_otp_fail_mode" class="vx-select">
+                                                    <option value="allow" <?php selected($ngsm_fa2_fail !== 'block'); ?>>Girişe izin ver (önerilen)</option>
+                                                    <option value="block" <?php selected($ngsm_fa2_fail === 'block'); ?>>Girişi engelle</option>
+                                                </select>
+                                                <span class="vx-help">"Girişe izin ver": OTP paketi bittiğinde ya da Netgsm'e ulaşılamadığında müşteriler 2FA'sız giriş yapar. "Girişi engelle": o süre boyunca hiçbir müşteri giriş yapamaz. Her iki durumda yöneticiye e-posta gönderilir.</span>
                                             </div>
                                         </div>
                                     </div>
@@ -1338,7 +1347,7 @@ if ($cntrl || ($cntrl2 && $netgsm_auth_roles_control == 1)) {
                                                         <th data-checkbox="true"></th>
                                                         <th data-field="userid" data-visible="false">userid</th>
                                                         <th data-field="username" data-formatter="netgsmUserUsername">Kullanıcı adı</th>
-                                                        <th data-field="name">İsim</th>
+                                                        <th data-field="name" data-formatter="netgsmUserName">İsim</th>
                                                         <th data-field="email" data-formatter="netgsmUserEmail">E-posta</th>
                                                         <th data-field="phone" data-formatter="netgsmUserPhone" class="manage-column column-phone">Telefon</th>
                                                     </tr>
@@ -1379,18 +1388,27 @@ if ($cntrl || ($cntrl2 && $netgsm_auth_roles_control == 1)) {
                                         params._wpnonce = '<?php echo esc_attr(wp_create_nonce('netgsm_users_datatable')); ?>';
                                         return params;
                                     }
+                                    // Hucreler HTML olarak basiliyor; kullanici verisi kacislanmali (guvenlik raporu Bulgu 11)
+                                    function netgsmEsc(value) {
+                                        return String(value == null ? '' : value).replace(/[&<>"']/g, function (c) {
+                                            return {'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c];
+                                        });
+                                    }
+                                    function netgsmUserName(value) {
+                                        return netgsmEsc(value);
+                                    }
                                     function netgsmUserUsername(value, row) {
                                         return '<img alt="" class="avatar avatar-32 photo" width="32" height="32" src="https://1.gravatar.com/avatar/af6a28e91103e7157c9451d7b754efd2?s=32&d=mm&r=g"> ' +
-                                            '<strong><a href="user-edit.php?user_id=' + encodeURIComponent(row.userid) + '" target="_blank">' + (value || '') + '</a></strong>';
+                                            '<strong><a href="user-edit.php?user_id=' + encodeURIComponent(row.userid) + '" target="_blank">' + netgsmEsc(value) + '</a></strong>';
                                     }
                                     function netgsmUserEmail(value) {
                                         if (!value) return '';
-                                        return '<a href="mailto:' + value + '">' + value + '</a>';
+                                        return '<a href="mailto:' + netgsmEsc(value) + '">' + netgsmEsc(value) + '</a>';
                                     }
                                     function netgsmUserPhone(value, row) {
-                                        return (value || '') +
+                                        return netgsmEsc(value) +
                                             '<div class="row-actions"><span class="view">' +
-                                            '<a href="javascript:void(0);" onclick="netgsm_sendSMS_bulkTab(' + row.userid + ')">Sms Gönder</a>' +
+                                            '<a href="javascript:void(0);" onclick="netgsm_sendSMS_bulkTab(' + parseInt(row.userid, 10) + ')">Sms Gönder</a>' +
                                             '</span></div>';
                                     }
                                 </script>

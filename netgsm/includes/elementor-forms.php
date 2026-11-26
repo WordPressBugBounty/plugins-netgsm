@@ -64,7 +64,8 @@ class Netgsm_Elementor_Form_Action extends \ElementorPro\Modules\Forms\Classes\A
             && !empty($settings['netgsm_customer_phone_field'])
         ) {
             $phone_field_id = $settings['netgsm_customer_phone_field'];
-            $phone = isset($fields[$phone_field_id]) ? $fields[$phone_field_id] : '';
+            // Formu dolduran kisinin numarasi: tek ve gecerli bir TR cep numarasi olmali; virgulle coklu numara reddedilir (guvenlik raporu Bulgu 9)
+            $phone = netgsm_single_gsm(isset($fields[$phone_field_id]) ? $fields[$phone_field_id] : '');
             $template = isset($settings['netgsm_customer_message']) ? $settings['netgsm_customer_message'] : '';
 
             if ($phone !== '' && $template !== '') {

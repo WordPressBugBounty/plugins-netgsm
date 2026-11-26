@@ -66,7 +66,7 @@ class Netgsmsms
                                     <filter>' . $filter . '</filter>
                                 </header>
                                 <body>
-                                    <msg><![CDATA[' . $mesaj . ']]></msg>
+                                    <msg><![CDATA[' . netgsm_cdata($mesaj) . ']]></msg>
                                     ' . $number . '
                                 </body>
                             </mainbody>');
@@ -905,7 +905,7 @@ Ayrıca eğer API erişiminizde IP sınırlaması yaptıysanız ve sınırladı�
                 'app-key' => $appkey,
                 'user-key' => $userkey
             ),
-            'sslverify' => FALSE,
+            'sslverify' => TRUE,
             'body' => '',
             'method'    => 'GET'
         ));
@@ -934,7 +934,7 @@ Ayrıca eğer API erişiminizde IP sınırlaması yaptıysanız ve sınırladı�
                 'username' => $this->usercode,
                 'Authorization' => 'Bearer ' . $token,
             ),
-            'sslverify' => FALSE,
+            'sslverify' => TRUE,
             'body'      => json_encode($jsonarray),
             'method'    => 'POST'
         ));

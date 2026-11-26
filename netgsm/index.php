@@ -5,7 +5,7 @@ Plugin URI: https://wordpress.org/plugins/netgsm/
 Description: Netgsm hesabınız ile Woocommerce müşterileriniz yeni sipariş verdiğinde, yeni kayıt olan müşterileriniz olduğunda ve toplu smslerde kişiye özel ve yöneticilere sms gönderebileceğiniz bir eklentidir. Bunun yanısıra kişiye özel toplu ve özel sms gönderebilir, Gelen kutunuzdaki smsleri anında cevaplaya bilirsiniz. Yeni kayıt olan müşterileriniz netgsm rehberine ekleyebilir, siparişlerin durumları değiştiğinde kargo takip kodu gibi bilgileri müşterilerinize otomatik olarak gönderebilirsiniz. Ayrıca Contact Form 7 formlarınızda sms gönderimi sağlayabilirsiniz.
 Author: Netgsm
 Author URI: www.netgsm.com.tr
-Version: 2.10.4
+Version: 2.10.5
 
 
 */
@@ -36,6 +36,8 @@ require_once PLUGIN_CLASS_PATH . '/netgsmsms.php';
 require_once PLUGIN_CLASS_PATH . '/replacefunction.php';
 require_once PLUGIN_CLASS_PATH . '/login-otp.php';
 require_once PLUGIN_CLASS_PATH . '/turnstile.php';
+require_once PLUGIN_CLASS_PATH . '/otp-verify.php';
+require_once PLUGIN_CLASS_PATH . '/security.php';
 
 /*
  * Elementor Pro Form entegrasyonu — sadece Elementor Pro sitede aktifken
@@ -133,7 +135,7 @@ add_action('admin_init', 'netgsm_options');
 function netgsm_options()
 {
     register_setting('netgsmoptions', 'netgsm_user', 'my_settings_sanitize');
-    register_setting('netgsmoptions', 'netgsm_pass');
+    register_setting('netgsmoptions', 'netgsm_pass', 'netgsm_sanitize_pass');
     register_setting('netgsmoptions', 'netgsm_input_smstitle');
 
     register_setting('netgsmoptions', 'netgsm_newuser_to_admin_control');
@@ -218,6 +220,7 @@ function netgsm_options()
     register_setting('netgsmoptions', 'netgsm_login_otp_control');
     register_setting('netgsmoptions', 'netgsm_login_otp_text');
     register_setting('netgsmoptions', 'netgsm_login_otp_diff');
+    register_setting('netgsmoptions', 'netgsm_login_otp_fail_mode', 'netgsm_sanitize_login_otp_fail_mode');
 
     //contacts meta
     register_setting('netgsmoptions', 'netgsm_contact_meta_key');
@@ -314,14 +317,14 @@ function netgsm_options()
 add_action('wp_ajax_netgsm_verify_account', 'netgsm_ajax_verify_account');
 function netgsm_ajax_verify_account()
 {
-    if (!current_user_can('edit_pages') || !check_ajax_referer('netgsm_verify_account', '_wpnonce', false)) {
+    if (!netgsm_current_user_can_manage() || !check_ajax_referer('netgsm_verify_account', '_wpnonce', false)) {
         wp_send_json_error(['mesaj' => 'Yetkiniz yok.'], 403);
     }
 
     $user = isset($_POST['netgsm_user']) ? sanitize_text_field(wp_unslash($_POST['netgsm_user'])) : '';
     $pass = isset($_POST['netgsm_pass']) ? sanitize_text_field(wp_unslash($_POST['netgsm_pass'])) : '';
     $user = trim($user);
-    $pass = trim($pass);
+    $pass = netgsm_resolve_password($user, trim($pass));
 
     update_option('netgsm_user', $user);
     update_option('netgsm_pass', $pass);
@@ -336,7 +339,7 @@ function netgsm_ajax_verify_account()
 add_action('wp_ajax_netgsm_save_sms_settings', 'netgsm_ajax_save_sms_settings');
 function netgsm_ajax_save_sms_settings()
 {
-    if (!current_user_can('edit_pages') || !check_ajax_referer('netgsm_save_sms_settings', '_wpnonce', false)) {
+    if (!netgsm_current_user_can_manage() || !check_ajax_referer('netgsm_save_sms_settings', '_wpnonce', false)) {
         wp_send_json_error(['mesaj' => 'Yetkiniz yok.'], 403);
     }
 
@@ -353,7 +356,7 @@ function netgsm_ajax_save_sms_settings()
 add_action('wp_ajax_netgsm_save_contact_meta_key', 'netgsm_ajax_save_contact_meta_key');
 function netgsm_ajax_save_contact_meta_key()
 {
-    if (!current_user_can('edit_pages') || !check_ajax_referer('netgsm_save_contact_meta_key', '_wpnonce', false)) {
+    if (!netgsm_current_user_can_manage() || !check_ajax_referer('netgsm_save_contact_meta_key', '_wpnonce', false)) {
         wp_send_json_error(['mesaj' => 'Yetkiniz yok.'], 403);
     }
 
@@ -590,7 +593,13 @@ function netgsm_iys_register_from_order($order) {
     $netgsm->iysadd(iys_phonecontrol($billing_phone), $billing_email, date('Y-m-d H:i:s'), $brand_code, $recipient_type, type_array());
 }
 function netgsm_ajaxRequest()
-{ ?>
+{
+    // SMS gonderim anahtarlari (nonce) sadece Netgsm eklenti sayfasinda ve yetkili kullaniciya basilir (guvenlik raporu Bulgu 3)
+    $screen = function_exists('get_current_screen') ? get_current_screen() : null;
+    if (!$screen || $screen->id !== 'toplevel_page_netgsm-wp-plugin' || !netgsm_current_user_can_manage()) {
+        return;
+    }
+    ?>
     <script type="text/javascript">
         function privatesmsSend(number = "") {
             var phone = document.getElementById('private_phone').value;
@@ -893,6 +902,8 @@ function netgsm_ajaxRequest()
                             echo '<div style="color: orange;">Bu telefon numarası ile zaten kayıt yapılmış.</div>';
                         } elseif ($_GET['sms_status'] === 'fail') {
                             echo '<div style="color: red;">Bir hata oluştu. Lütfen tekrar deneyin.</div>';
+                        } elseif ($_GET['sms_status'] === 'limit') {
+                            echo '<div style="color: red;">Çok fazla kayıt denemesi yapıldı. Lütfen daha sonra tekrar deneyin.</div>';
                         }
                     }
                     ?>
@@ -923,6 +934,7 @@ function netgsm_ajaxRequest()
                                 />
                                 <?php endif; ?>
                                 <input type="hidden" name="product_id" value="<?php echo $product->get_id(); ?>" />
+                                <input type="text" name="sms_website" value="" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute; left:-9999px; width:1px; height:1px; overflow:hidden;" />
                                 <button
                                     type="submit"
                                     name="sms_notify_submit"
@@ -943,10 +955,27 @@ function netgsm_ajaxRequest()
                 if (isset($_POST['sms_notify_submit'])) {
                     global $wpdb;
                     $current_user_id = get_current_user_id(); // 0 ise giriş yapılmamış demektir
-                    $name = sanitize_text_field($_POST['sms_name']);
-                    $email = sanitize_email($_POST['sms_email']);
-                    $phone = sanitize_text_field($_POST['sms_phone']);
-                    $product_id = intval($_POST['product_id']);
+                    $name = isset($_POST['sms_name']) ? sanitize_text_field(wp_unslash($_POST['sms_name'])) : '';
+                    $email = isset($_POST['sms_email']) ? sanitize_email(wp_unslash($_POST['sms_email'])) : '';
+                    $phone = isset($_POST['sms_phone']) ? sanitize_text_field(wp_unslash($_POST['sms_phone'])) : '';
+                    $product_id = isset($_POST['product_id']) ? intval($_POST['product_id']) : 0;
+
+                    // Bota tuzak alan: insan gormez; doluysa kayit yapilmadan "basarili" donulur (guvenlik raporu Bulgu 5)
+                    if (!empty($_POST['sms_website'])) {
+                        wp_safe_redirect(add_query_arg('sms_status', 'ok', get_permalink($product_id) ?: home_url('/')));
+                        exit;
+                    }
+                    // Gercek ve stokta olmayan bir urun olmali (product_id=0 gibi kayitlar reddedilir)
+                    $netgsm_stock_product = function_exists('wc_get_product') ? wc_get_product($product_id) : null;
+                    if (!$netgsm_stock_product || $netgsm_stock_product->is_in_stock()) {
+                        wp_safe_redirect(add_query_arg('sms_status', 'fail', $netgsm_stock_product ? get_permalink($product_id) : home_url('/')));
+                        exit;
+                    }
+                    // Ayni IP'den saatlik kayit siniri
+                    if (netgsm_rate_limited('stock_form', (int) apply_filters('netgsm_stock_form_ip_hourly_limit', 10))) {
+                        wp_safe_redirect(add_query_arg('sms_status', 'limit', get_permalink($product_id)));
+                        exit;
+                    }
                 
                     $table_name = $wpdb->prefix . 'sms_notifications';
                        // Daha önce kayıt var mı kontrolü
@@ -970,13 +999,14 @@ function netgsm_ajaxRequest()
                         'notified' => 0,
                     ]);
                     if ($result === false) {
-                        error_log('Table name: ' . $wpdb->prefix . 'sms_notifications insert basarisiz urunid:'.$product_id.'-'.$_POST['sms_email'].'-' . $_POST['sms_phone']);
+                        error_log('Netgsm: stok bildirim kaydi eklenemedi (urun ' . $product_id . ')'); // KVKK: e-posta/telefon kayda yazilmaz (guvenlik raporu Bulgu 14d)
                     }                    
 
                     if ($result !== false) {
+                        netgsm_rate_hit('stock_form', HOUR_IN_SECONDS);
                         wp_redirect(add_query_arg('sms_status', 'ok', $product_url));
                     } else {
-                        wp_redirect(add_query_arg('sms_status', 'error', $product_url));
+                        wp_redirect(add_query_arg('sms_status', 'fail', $product_url));
                     }
                     exit;
                 }
@@ -1002,7 +1032,10 @@ function netgsm_ajaxRequest()
                    
                        global $wpdb;
                        $table = $wpdb->prefix . 'sms_notifications';
-                       $customerNotifications = $wpdb->get_results("SELECT * FROM $table WHERE product_id = $product_id AND notified = 0");
+                       // Urun basina tek seferde en fazla N kisiye gonderilir; kalanlar sonraki stok girisinde (guvenlik raporu Bulgu 5)
+                       $netgsm_stock_max = max(1, (int) apply_filters('netgsm_stock_notify_max_per_product', 500));
+                       $customerNotifications = $wpdb->get_results($wpdb->prepare("SELECT * FROM $table WHERE product_id = %d AND notified = 0 ORDER BY id ASC LIMIT %d", $product_id, $netgsm_stock_max));
+                       $netgsm_stock_sent_ids = array();
                        $tarih = date('d.m.Y'); 
                        $saat = date('H:i:s');  
                        $bulkBody   = "";
@@ -1039,7 +1072,8 @@ function netgsm_ajaxRequest()
                             }
                              $replace    = new ReplaceFunction();    
                              $messageText = $replace->netgsm_replace_stock_bulksms($data);
-                             $bulkBody  .= '<mp><msg><![CDATA[' . $messageText . ']]></msg><no>' . $data['phone'] . '</no></mp>';
+                             $bulkBody  .= '<mp><msg><![CDATA[' . netgsm_cdata($messageText) . ']]></msg><no>' . $data['phone'] . '</no></mp>';
+                             $netgsm_stock_sent_ids[] = (int) $customerNotification->id;
                              $customer=null;  
                         }
 
@@ -1050,7 +1084,8 @@ function netgsm_ajaxRequest()
                         $json = $netgsm->sendBulkSMS($bulkBody);
                         if (array_key_exists('gorevid', $json)) {
                             // sms gonderildi olarak guncelle
-                            $wpdb->update($table, ['notified' => 1], ['product_id' => $product_id]);
+                            // Sadece bu turda gonderilenler isaretlenir
+                            $wpdb->query("UPDATE $table SET notified = 1 WHERE id IN (" . implode(',', array_map('intval', $netgsm_stock_sent_ids)) . ")");
 
                         } 
 
@@ -1343,7 +1378,7 @@ function netgsm_ajaxRequest()
                                
                                 $replace    = new ReplaceFunction();  
                                 $message = $replace->netgsm_replace_bulksms($data);
-                                $bulkBody  .= '<mp><msg><![CDATA[' . $message . ']]></msg><no>' . $phone . '</no></mp>';
+                                $bulkBody  .= '<mp><msg><![CDATA[' . netgsm_cdata($message) . ']]></msg><no>' . $phone . '</no></mp>';
                                 $last_update_key = $user_id . '_last_cart_update';
                                 $last_cart_update_arr['remaining_sms'] = $last_cart_update_arr['remaining_sms']-1;
                                 $last_cart_update_arr['last_updated'] = time();
@@ -1423,7 +1458,7 @@ function netgsm_ajaxRequest()
                 if ( ! isset($_POST['_wpnonce']) || ! wp_verify_nonce( $_POST['_wpnonce'], 'netgsm_users_datatable' ) ) {
                     wp_die();
                 }
-                if ( ! current_user_can('edit_pages') ) {
+                if ( ! netgsm_current_user_can_manage() ) {
                     wp_die();
                 }
 
@@ -1492,7 +1527,12 @@ function netgsm_ajaxRequest()
             function netgsm_sendSMS_bulkTab()
             {
 
-                if ( ! wp_verify_nonce( $_POST['_wpnonce'], 'netgsm_sendSMS_bulkTab' ) ) {
+                if ( ! isset( $_POST['_wpnonce'] ) || ! wp_verify_nonce( $_POST['_wpnonce'], 'netgsm_sendSMS_bulkTab' ) ) {
+                    wp_die();
+                }
+                // Paneldeki yetki kurali burada da gecerli (guvenlik raporu Bulgu 3, 12)
+                if ( ! netgsm_current_user_can_manage() ) {
+                    echo json_encode(['durum' => '0', 'mesaj' => 'Bu işlem için yetkiniz yok.']);
                     wp_die();
                 }
                 
@@ -1536,7 +1576,7 @@ function netgsm_ajaxRequest()
                         $message = $replace->netgsm_replace_bulksms($data);
                         $message = $replace->netgsm_replace_date($message);
                       
-                        $bulkBody  .= '<mp><msg><![CDATA[' . $message . ']]></msg><no>' . $data['phone'] . '</no></mp>';
+                        $bulkBody  .= '<mp><msg><![CDATA[' . netgsm_cdata($message) . ']]></msg><no>' . $data['phone'] . '</no></mp>';
                     }
                     $phones = rtrim($phones, ',');
                     $netgsm = new Netgsmsms(sanitize_text_field(get_option("netgsm_user")), sanitize_text_field(get_option("netgsm_pass")), sanitize_text_field(get_option('netgsm_input_smstitle')), sanitize_text_field(get_option("netgsm_trChar")));
@@ -1554,7 +1594,12 @@ function netgsm_ajaxRequest()
             function netgsm_sendsms()
             {
 
-                if ( ! wp_verify_nonce( $_POST['_wpnonce'], 'netgsm_sendsms' ) ) {
+                if ( ! isset( $_POST['_wpnonce'] ) || ! wp_verify_nonce( $_POST['_wpnonce'], 'netgsm_sendsms' ) ) {
+                    wp_die();
+                }
+                // Paneldeki yetki kurali burada da gecerli (guvenlik raporu Bulgu 3, 12)
+                if ( ! netgsm_current_user_can_manage() ) {
+                    echo json_encode(['durum' => '0', 'mesaj' => 'Bu işlem için yetkiniz yok.']);
                     wp_die();
                 }
 
@@ -1788,6 +1833,7 @@ function netgsm_ajaxRequest()
 
             var data = {
                 'action': 'netgsm_sendtf2SMS',
+                '_wpnonce': '<?php echo esc_js(wp_create_nonce('netgsm_sendtf2SMS')); ?>',
                 'cf-turnstile-response': tsToken,
                 'phone': phone,
                 'first_name': firstname,
@@ -1834,6 +1880,19 @@ function netgsm_ajaxRequest()
             add_action('wp_ajax_netgsm_sendtf2SMS', 'netgsm_sendtf2SMS');
             function netgsm_sendtf2SMS()
             {
+                // Istek kayit/odeme formundan gelmiyorsa reddet (guvenlik raporu Bulgu 1)
+                if (!check_ajax_referer('netgsm_sendtf2SMS', '_wpnonce', false)) {
+                    echo json_encode(['status' => 'error', 'state' => '6', 'data' => 'Oturum süresi doldu. Lütfen sayfayı yenileyip tekrar deneyin.']);
+                    die;
+                }
+
+                // Baska bir captcha kullanan siteler kendi kontrollerini baglayabilir:
+                // add_filter('netgsm_otp_send_allowed', function ($allowed) { return $allowed && benim_captcha_gecti(); });
+                if (!apply_filters('netgsm_otp_send_allowed', true)) {
+                    echo json_encode(['status' => 'error', 'state' => '6', 'data' => 'Güvenlik doğrulaması başarısız oldu. Lütfen doğrulamayı tamamlayıp tekrar deneyin.']);
+                    die;
+                }
+
                 // Cloudflare Turnstile (istege bagli): aciksa SMS gondermeden once bot dogrulamasi
                 if (netgsm_turnstile_enabled()) {
                     $turnstile_token = isset($_POST['cf-turnstile-response']) ? sanitize_text_field(wp_unslash($_POST['cf-turnstile-response'])) : '';
@@ -1843,51 +1902,16 @@ function netgsm_ajaxRequest()
                     }
                 }
 
-                $authKey = rand(10000, 99999);
+                // 6 haneli, kriptografik olarak guvenli kod (guvenlik raporu Bulgu 4)
+                $authKey = random_int(100000, 999999);
                 $refno = substr(md5(uniqid()), 0, 5);
-                $phone = sanitize_text_field($_POST['phone']);
-                ltrim($phone, '0');
+                $phone = isset($_POST['phone']) ? sanitize_text_field(wp_unslash($_POST['phone'])) : '';
                 $replace = new ReplaceFunction();
                 // Kapıda ödeme ise is_cod true yap. Register işleminde false olacak
                 $is_cod = isset($_POST['type']) && sanitize_text_field($_POST['type']) == 'cod' ? true : false;
 
-                $phone_control = sanitize_text_field(get_option('netgsm_tf2_auth_register_phone_control'));
-                if ($phone_control == 1 && !$is_cod) { // kayıtlı numara kontrolü yapılacak
-                    $args = array(
-                        'order' => 'DESC',
-                        'orderby' => 'ID',
-                        'number' => 1,    //limit
-                        'meta_query' => array(
-                            'relation' => 'OR',
-                            array(
-                                'key'     => 'billing_phone',
-                                'value'   => trim($phone, '0'),
-                                'compare' => 'LIKE'
-                            )
-                        )
-                    );
-                    $query = new WP_User_Query($args);
-                    $results = $query->get_results();
-                    if (is_array($results) && $results != null && isset($results[0])) {  // kayıtlı numara var
-                        $phone_warning_text = sanitize_text_field(get_option('netgsm_tf2_auth_register_phone_warning_text'));
-                        $newVar = [];
-                        $oldVar = [];
-                        array_push($oldVar, '[telefon_no]');
-                        array_push($oldVar, '[ad]');
-                        array_push($oldVar, '[soyad]');
-                        array_push($oldVar, '[mail]');
-
-                        $newVar['telefon_no'] = isset($_POST['phone']) ? sanitize_text_field($_POST['phone']) : '';
-                        $newVar['ad'] = isset($_POST['first_name']) ? sanitize_text_field($_POST['first_name']) : '';
-                        $newVar['soyad'] = isset($_POST['last_name']) ? sanitize_text_field($_POST['last_name']) : '';
-                        $newVar['mail'] = isset($_POST['email']) ? sanitize_text_field($_POST['email']) : '';
-
-                        $phone_warning_text = $replace->netgsm_replace_array($oldVar, $newVar, $phone_warning_text);
-                        echo json_encode(['status' => 'error', 'state' => '5', 'data' => $phone_warning_text]);
-                        die;
-                    } else {
-                    }
-                }
+                // "Kayitli numara" kontrolu kayit dogrulamasina tasindi (netgsm_custom_registration_errors):
+                // kod gonderilmeden yapilinca numaranin sitede kayitli olup olmadigi herkese sizdiriliyordu (guvenlik raporu Bulgu 7).
 
                 $netgsm_status  = esc_html(get_option("netgsm_status"));
                 if (isset($netgsm_status) && !empty($netgsm_status) && $netgsm_status == 1) {
@@ -1898,9 +1922,16 @@ function netgsm_ajaxRequest()
                             $otpregister_control = esc_html(get_option("netgsm_tf2_auth_register_control"));
                         }
                         if ($otpregister_control == 1) {
-                            $first_name = isset($_POST['first_name']) ? sanitize_text_field($_POST['first_name']) : '';
-                            $last_name = isset($_POST['last_name']) ? sanitize_text_field($_POST['last_name']) : '';
-                            $email = isset($_POST['email']) ? sanitize_text_field($_POST['email']) : '';
+                            // IP basina ve site geneli gunluk OTP siniri (guvenlik raporu Bulgu 1)
+                            $limit_error = netgsm_otp_rate_limit_error();
+                            if ($limit_error !== '') {
+                                echo json_encode(['status' => 'error', 'state' => '6', 'data' => $limit_error]);
+                                die;
+                            }
+                            // Bu alanlar SMS metnine girer: temizlenir ve uzunlugu sinirlanir (guvenlik raporu Bulgu 10)
+                            $first_name = netgsm_post_text('first_name', 30);
+                            $last_name = netgsm_post_text('last_name', 30);
+                            $email = netgsm_post_text('email', 60);
 
                             $code = get_post_meta(1, $phone . '_2fa', true);
 
@@ -1924,6 +1955,7 @@ function netgsm_ajaxRequest()
                                     update_post_meta(1, $phone . '_2fa', $authKey);
                                     update_post_meta(1, $phone . '_2fa_time',  date('Y-m-d H:i:s', time()));
                                     update_post_meta(1, $phone . '_2fa_ref',  $refno);
+                                    netgsm_otp_reset_attempts($phone);
                                 } else {
                                     $savedRefNo = get_post_meta(1, $phone . '_2fa_ref', true);
                                     echo json_encode(['status' => 'error', 'state' => 4, 'data' => 'Daha önce ' . $phone . ' numarasına ' . $savedRefNo . ' referans numaralı doğrulama kodu gönderilmiş. Lütfen gönderilmiş güvenlik kodunu girininiz.Yeni dogrulama kodu icin  Gönderme zamanından : ' . date('d.m.Y H:i', $sendTime) . "   $savedDiff sn bekleyiniz ", 'phone' => $phone]);
@@ -1933,6 +1965,7 @@ function netgsm_ajaxRequest()
                                 add_post_meta(1, $phone . '_2fa', $authKey, '');
                                 add_post_meta(1, $phone . '_2fa_time', date('Y-m-d H:i:s', time()));
                                 add_post_meta(1, $phone . '_2fa_ref', $refno);
+                                netgsm_otp_reset_attempts($phone);
                             }
                             if ($is_cod) {
                                 $messageContent  = sanitize_textarea_field(wp_unslash(get_option("netgsm_tf2_cash_on_delivery_text")));
@@ -1957,6 +1990,7 @@ function netgsm_ajaxRequest()
                             $result = $netgsm->sendOTPSMS($phone, $message);
 
                             if ($result['kod'] == '00') {
+                                netgsm_otp_rate_limit_record();
                                 echo json_encode(['status' => 'success', 'data' => 'Doğrulama gönderildi.', 'phone' => $phone, 'refno' => $refno]);
                             } else {
                                 update_post_meta(1, $phone . '_2fa_time',  '1970-01-01 12:12:12');
@@ -2013,16 +2047,17 @@ function netgsm_ajaxRequest()
                     }
                 }
 
-                $code = '';
-                $tf2Code = '';
+                // Ortak kurallarla dogrulama: bos/istenmemis/suresi dolmus kod reddi, 5 yanlista iptal (guvenlik raporu Bulgu 4); bkz includes/otp-verify.php
+                $tf2Code    = '';
+                $otp_result = 'ok';
                 if ($otpstatus) {
-                    $tf2Code        = isset($_POST['tf2Code']) ? sanitize_text_field($_POST['tf2Code']) : '';
-                    $code = get_post_meta(1, $billing_phone . '_2fa', true) ?: '';
+                    $tf2Code    = isset($_POST['tf2Code']) ? sanitize_text_field(wp_unslash($_POST['tf2Code'])) : '';
+                    $otp_result = netgsm_otp_check($billing_phone, $tf2Code, 'netgsm_tf2_auth_register_diff');
                 }
                 $netgsm_phonenumber_zero  = esc_html(get_option("netgsm_phonenumber_zero1"));
                 $delete = true;
-                if ($code != $tf2Code && $otpstatus == true) {
-                    $validation_error->add('tf2Code_error', __('<strong></strong>Doğrulama kodunu yanlış girdiniz!', 'mydomain'));
+                if ($otp_result !== 'ok') {
+                    $validation_error->add('tf2Code_error', '<strong></strong>' . netgsm_otp_error_message($otp_result));
                     $delete = false;
                 } else {
                     if (isset($netgsm_status) && !empty($netgsm_status) && $netgsm_status == 1 && $control != 0 && $otpstatus ) {
@@ -2048,28 +2083,30 @@ function netgsm_ajaxRequest()
                             }
                         }
 
-                        date_default_timezone_set('Europe/Istanbul');
-                        $sendTime = get_post_meta(1, $billing_phone . '_2fa_time', true);
-                        $sendTime = strtotime($sendTime);
-                        $now =  time();
-                        $diff = $now - $sendTime;
-
-                        $savedDiff  = esc_html(get_option("netgsm_tf2_auth_register_diff"));
-
-                        if ($savedDiff == '' || !is_numeric($savedDiff)) {
-                            $savedDiff = 180;
+                        // Kodun suresi artik netgsm_otp_check() icinde kontrol ediliyor
+                    }
+                    // Kayitli numara kontrolu kod dogrulandiktan sonra: mesaji sadece numaranin sahibi gorur (guvenlik raporu Bulgu 7)
+                    if ($otpstatus && sanitize_text_field(get_option('netgsm_tf2_auth_register_phone_control')) == 1 && netgsm_phone_is_registered($billing_phone)) {
+                        $replace = new ReplaceFunction();
+                        $phone_warning_text = $replace->netgsm_replace_array(
+                            array('[telefon_no]', '[ad]', '[soyad]', '[mail]'),
+                            array(
+                                'telefon_no' => $billing_phone,
+                                'ad'         => netgsm_post_text('first_name', 30),
+                                'soyad'      => netgsm_post_text('last_name', 30),
+                                'mail'       => netgsm_post_text('email', 60),
+                            ),
+                            sanitize_text_field(get_option('netgsm_tf2_auth_register_phone_warning_text'))
+                        );
+                        if (trim((string) $phone_warning_text) === '') {
+                            $phone_warning_text = 'Bu telefon numarası ile daha önce kayıt olunmuş.';
                         }
-
-                        if ($diff > $savedDiff) {
-                            $validation_error->add('tf2Code_error', __('<strong></strong>Doğrulama kodunun süresi doldu.Lütfen yeni bir doğrulama şifresi alınız.', 'mydomain'));
-                            $delete = false;
-                        }
+                        $validation_error->add('billing_phone_error', '<strong></strong>' . $phone_warning_text);
+                        $delete = false;
                     }
                 }
                 if ($delete == true) {
-                    delete_post_meta(1, $billing_phone . '_2fa', $code);
-                    delete_post_meta(1, $billing_phone . '_2fa_time');
-                    delete_post_meta(1, $billing_phone . '_2fa_ref');
+                    netgsm_otp_invalidate($billing_phone);
                 }
 
                 return $validation_error;
@@ -2606,13 +2643,7 @@ function netgsm_ajaxRequest()
                 }
             }
 
-            function netgsm_yaz($data, $file = 'cf7dosya1.txt')
-            {
-                touch($file);
-                $dosya = fopen($file, 'w');
-                fwrite($dosya, print_r($data, TRUE));
-                fclose($dosya);
-            }
+
 
         /*
              
@@ -2760,7 +2791,8 @@ function netgsm_ajaxRequest()
                         $customer_control = esc_html(get_option('netgsm_cf7_success_customer_control'));
                         if (isset($customer_control) && !empty($customer_control) && $customer_control == 1) {
                             $customer_message = (sanitize_text_field(get_option('netgsm_cf7_list_text_success_customer_' . $form_id)));
-                            $phone_customer = $posted_data['telephone'];
+                            // Musteri numarasi tek ve gecerli bir TR cep numarasi olmali; virgulle coklu numara reddedilir (guvenlik raporu Bulgu 9)
+                            $phone_customer = netgsm_single_gsm(isset($posted_data['telephone']) ? $posted_data['telephone'] : '');
                             if ($phone_customer != '') {
                                 if ($customer_message != '') {
                                     $replace = new ReplaceFunction();
@@ -2880,6 +2912,7 @@ function netgsm_ajaxRequest()
 
                                 jQuery.post(<?php echo json_encode(admin_url('admin-ajax.php')); ?>, {
                                     action: 'netgsm_sendtf2SMS', type: 'cod',
+                                    _wpnonce: '<?php echo esc_js(wp_create_nonce('netgsm_sendtf2SMS')); ?>',
                                     'cf-turnstile-response': tsToken,
                                     phone: phone, first_name: firstname, last_name: lastname, email: email
                                 }, function (response) {
@@ -3325,6 +3358,7 @@ function netgsm_ajaxRequest()
 
                         var data = {
                             'action': 'netgsm_sendtf2SMS',
+                            '_wpnonce': '<?php echo esc_js(wp_create_nonce('netgsm_sendtf2SMS')); ?>',
                             'cf-turnstile-response': tsToken,
                             'type': 'cod',
                             'phone': phone,
@@ -3378,10 +3412,14 @@ function netgsm_ajaxRequest()
                     if (isset($netgsm_status) && !empty($netgsm_status) && $netgsm_status == 1 &&
                         isset($netgsm_otp_cod) && !empty($netgsm_otp_cod) && $netgsm_otp_cod == 1) {
 
-                        $verified_code = get_post_meta(1, $_POST['billing_phone'] . '_2fa', true) ?? '';
-                        $code = $_POST['cod_otp'];
-                        if ($code != $verified_code) {
-                            wc_add_notice('Doğrulama kodunu yanlış girdiniz!', 'error');
+                        // Bos/istenmemis/suresi dolmus kod ve 5 yanlis deneme reddedilir; bkz includes/otp-verify.php
+                        $billing_phone = isset($_POST['billing_phone']) ? sanitize_text_field(wp_unslash($_POST['billing_phone'])) : '';
+                        $code          = isset($_POST['cod_otp']) ? sanitize_text_field(wp_unslash($_POST['cod_otp'])) : '';
+                        $otp_result    = netgsm_otp_check($billing_phone, $code, 'netgsm_tf2_cash_on_delivery_diff');
+                        if ($otp_result === 'ok') {
+                            netgsm_otp_mark_used($billing_phone);
+                        } else {
+                            wc_add_notice(netgsm_otp_error_message($otp_result), 'error');
                         }
                     }
                 }
@@ -3413,15 +3451,16 @@ function netgsm_ajaxRequest()
                 $cod_otp           = trim($additional_fields['netgsm/cod_otp'] ?? '');
                 $billing           = $request->get_param('billing_address') ?? [];
                 $billing_phone     = trim($billing['phone'] ?? $order->get_billing_phone());
-                $verified_code     = get_post_meta(1, $billing_phone . '_2fa', true) ?? '';
+                $otp_result        = netgsm_otp_check($billing_phone, $cod_otp, 'netgsm_tf2_cash_on_delivery_diff');
 
-                if (empty($cod_otp) || $cod_otp !== $verified_code) {
+                if ($otp_result !== 'ok') {
                     throw new \Automattic\WooCommerce\StoreApi\Exceptions\RouteException(
                         'netgsm_cod_otp_invalid',
-                        'Kapıda ödeme doğrulama kodunu yanlış girdiniz!',
+                        netgsm_otp_error_message($otp_result),
                         400
                     );
                 }
+                netgsm_otp_mark_used($billing_phone);
             }, 8, 2);
             add_action('woocommerce_admin_order_data_after_billing_address', function ($order) {
                 $iys_checkout_control = esc_html(get_option('netgsm_iys_checkout_control'));

@@ -13,9 +13,10 @@ if (!defined('ABSPATH')) exit;
  * kullansaydık, giriş sırasında bu kod hiç çalışmazdı.
  *
  * Kapsam: sadece "customer" rolündeki kullanıcılar (bkz. proje notları).
- * Telefon/SMS gönderimi başarısız olursa veya kullanıcının telefonu
- * kayıtlı değilse, akış SESSİZCE normal girişe düşer — kimse hesabından
- * kilitlenmez (Shopify tarafındaki kanıtlanmış aynı güvenlik prensibi).
+ * Kullanıcının telefonu kayıtlı değilse akış normal girişe düşer.
+ * SMS gönderilemezse davranış panelden seçilir (netgsm_login_otp_fail_mode):
+ * varsayılan "allow" normal girişe düşer (kimse kilitlenmez), "block"
+ * girişi reddeder. Her iki durumda yöneticiye e-posta gider.
  */
 
 const NETGSM_LOGIN_OTP_TICKET_TTL = 5 * MINUTE_IN_SECONDS;
@@ -44,7 +45,24 @@ function netgsm_login_otp_intercept($user, $username, $password)
 
     $sent = netgsm_login_otp_send($user, $phone);
     if (!$sent['ok']) {
-        return $user; // Hiç gönderilmiş/bekleyen kod yok VE yeni gönderim de başarısız → girişi engelleme (kilitlenmeyi önle).
+        // Hiç gönderilmiş/bekleyen kod yok VE yeni gönderim de başarısız. Davranış panelden seçilir
+        // (güvenlik raporu Bulgu 1e): varsayılan girişe izin ver, "engelle" seçiliyse giriş reddedilir.
+        $block = (get_option('netgsm_login_otp_fail_mode') === 'block');
+        if (!isset($sent['wait'])) {
+            netgsm_notify_admin_once(
+                'login_otp_failed',
+                'Netgsm: Giriş doğrulama SMS\'i gönderilemedi',
+                "Müşteri girişinde iki adımlı doğrulama (2FA) SMS'i gönderilemedi.\n\n"
+                . "Olası sebepler: OTP SMS paketinin bitmesi, Netgsm hesap bilgilerinin hatalı olması ya da Netgsm'e ulaşılamaması.\n\n"
+                . ($block ? 'Ayarınız gereği giriş ENGELLENDİ.' : 'Ayarınız gereği giriş 2FA\'sız TAMAMLANDI.') . "\n"
+                . 'Bu e-posta en fazla saatte bir gönderilir.',
+                HOUR_IN_SECONDS
+            );
+        }
+        if ($block) {
+            return new WP_Error('netgsm_login_otp_failed', __('Doğrulama kodu şu anda gönderilemiyor. Lütfen birkaç dakika sonra tekrar deneyin.', 'netgsm'));
+        }
+        return $user;
     }
 
     netgsm_login_otp_render_code_form($sent['ticket'], $phone, '');
